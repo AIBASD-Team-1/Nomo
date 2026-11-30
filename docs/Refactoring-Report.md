@@ -1,6 +1,6 @@
 # Refactoring-Report
 
-30. November 2026 · Branch `refactoring_two` · Basis `13c0eed`
+30. November 2026 · Branch `refactoring_two` · Basis `13c0eed` · [English version](Refactoring-Report-en.md)
 
 ## Ausgangslage
 
@@ -31,8 +31,9 @@ mit pytest, ruff und Prettier geprüft.
 
 Tests: vorher 140 bestanden, nachher 141 bestanden (1 Live-Test wird ohne
 `NOMO_LIVE_PROVIDER` übersprungen). Die Testdateien sind geschrumpft (2658 → 1906 Zeilen),
-weil die Prüfung des eigenen STL/STEP-Formats (`test_file_validation.py`) entfällt. Ihr Kern (STL lesbar, STEP mit 5 Solids, Koordinaten im Bounding Box) steckt jetzt
-in `tests/test_layout.py`.
+weil die Prüfung des eigenen STL/STEP-Formats (`test_file_validation.py`) entfällt. Ihr Kern
+(STL lesbar, STEP mit 5 Solids, Koordinaten in der Bounding Box) steckt jetzt in
+`tests/test_layout.py`.
 
 ## Behobene Fehler
 
