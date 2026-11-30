@@ -12,7 +12,8 @@ FastAPI backend with a static HTML, CSS and JavaScript web interface.
 - Docker for building and running the application image.
 
 Run all commands from the repository root. No API keys or external services are
-needed for the current application and tests.
+needed for the tests or for trying the app with the `mock` provider (it always
+answers with a 100 mm box): `uv run --locked uvicorn main:app --env-file .env.mock`.
 
 ## Install dependencies
 
@@ -126,6 +127,20 @@ uv run --locked pytest
 
 Review and commit the resulting lockfile changes. Normal installation uses
 `--locked` so an outdated lockfile causes an error rather than an implicit update.
+
+## Templates
+
+Each file in `templates/` is one parametric part; the file name is its `id`. Its
+`geometry` is a [build123d](https://build123d.readthedocs.io) expression over the
+parameters, with the template origin at (0, 0, 0):
+
+```json
+"geometry": "Cylinder(diameter / 2, height, align=(Align.CENTER, Align.CENTER, Align.MIN))"
+```
+
+A template with `"base": "<id>"` reuses that template's geometry and parameters and
+can narrow ranges or add `rules` and `standards`. Adding a file is enough; no code
+changes are needed. See `docs/Spec.md` for the full contract.
 
 ## Choose your AI
 
