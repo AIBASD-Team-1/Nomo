@@ -12,36 +12,32 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictStr
 
 from catalog import (
+    Instance,
     ModelValidationError,
     ResponseFormatError,
+    Template,
     build_system_prompt,
     instantiate_model,
-    parse_reply_with_code,
+    load_catalog,
+    parse_answer,
 )
-from layout import (
-    FreeGeometryError,
-    FreeGeometryLayout,
-    ModelLayout,
-    execute_build123d_code,
-    generate_layout,
-)
+from layout import FreeGeometryError, Layout, execute_build123d_code, generate_layout
 from llm import call_llm
+from llm.call import load_config, setting
 from llm.cli_provider import stop_running_tools
 
-# Base paths
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
 
-# Response contract defaults
 SCHEMA_VERSION = "1.00"
-STATUS_AI_NOT_IMPLEMENTED = "ai_not_implemented"
-STATUS_PROVIDER_ERROR = "error"
 RESPONSE_TYPE = "response"
-DEFAULT_UNIMPLEMENTED_MESSAGE = "The AI does not exist yet."
-MAX_LLM_ATTEMPTS = 10
+DEFAULT_SYSTEM_PROMPT = "You are Nomo CAD assistant."
+# Spec: at most 10 AI calls in total, and at most 3 repairs of a model that breaks templates
+MAX_AI_CALLS = 10
+MAX_MODEL_REPAIRS = 3
 INVALID_RESPONSE_MESSAGE = (
-    f"The AI could not produce a valid response after {MAX_LLM_ATTEMPTS} attempts. "
+    f"The AI could not produce a valid response after {MAX_AI_CALLS} attempts. "
     "Please try again."
 )
 
@@ -63,12 +59,8 @@ app = FastAPI(title="Nomo CAD Web Interface", lifespan=lifespan)
 async def add_no_cache_headers_for_static(request: Request, call_next: Any) -> Response:
     response: Response = await call_next(request)
     request_path = request.url.path
-    is_root_path = request_path == "/"
-    is_static_path = request_path.startswith("/static/")
-    if is_root_path or is_static_path:
+    if request_path == "/" or request_path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
     return response
 
 
@@ -82,7 +74,9 @@ class ConversationMessage(BaseModel):
 class PromptRequest(BaseModel):
     prompt: str
     conversation: list[ConversationMessage] = Field(default_factory=list)
-    current_model: list[dict[str, Any]] = Field(default_factory=list)
+    current_model: list[Instance] = Field(default_factory=list)
+    # The free geometry code of the current design, so the AI can refine it
+    current_code: str | None = None
     free_geometry: bool = Field(
         default=False,
         validation_alias=AliasChoices("free_geometry", "free-geometry"),
@@ -101,249 +95,182 @@ class PromptResponse(BaseModel):
         serialization_alias="schema-version",
         validation_alias=AliasChoices("schema-version", "schema_version"),
     )
-    type: str
+    type: str = RESPONSE_TYPE
     reply: str
     result: Any | None = None
     layout: dict[str, Any] | None = None
     build123d_code: str | None = None
 
 
-active_layout: ModelLayout | FreeGeometryLayout | None = None
+# ponytail: one model for the whole server, so two browser tabs share the downloads;
+# key it by a model id in the response if Nomo ever has several users at once
+active_layout: Layout | None = None
 
 
-def create_unimplemented_prompt_response(prompt: str) -> PromptResponse:
-    """Builds the placeholder response contract for an unconfigured/unimplemented AI."""
-    return PromptResponse(
-        status=STATUS_AI_NOT_IMPLEMENTED,
-        message=DEFAULT_UNIMPLEMENTED_MESSAGE,
-        prompt=prompt,
-        schema_version=SCHEMA_VERSION,
-        type=RESPONSE_TYPE,
-        reply=f"{DEFAULT_UNIMPLEMENTED_MESSAGE} Got prompt: {prompt}",
-        result=None,
-    )
+def error_response(prompt: str, message: str) -> PromptResponse:
+    return PromptResponse(status="error", message=message, prompt=prompt, reply=message)
 
 
-def create_provider_error_response(prompt: str, error: Exception) -> PromptResponse:
-    """Builds the response for an AI provider that could not answer."""
-    error_message = str(error)
-    return PromptResponse(
-        status=STATUS_PROVIDER_ERROR,
-        message=error_message,
-        prompt=prompt,
-        schema_version=SCHEMA_VERSION,
-        type=RESPONSE_TYPE,
-        reply=f"Error: {error_message}",
-        result=None,
-    )
-
-
-def create_invalid_response_prompt(
-    original_prompt: str, invalid_response: str, validation_error: str
+def create_repair_prompt(
+    original_prompt: str, invalid_answer: str, problem: str
 ) -> str:
-    """Build a correction request containing the last invalid answer and its errors."""
+    """Sends the AI its last answer back together with what was wrong with it."""
     return (
-        "Your previous response did not match the required JSON response schema. "
-        "Correct it and return only a valid JSON object.\n\n"
+        "Your previous response was invalid. Fix the problem below and return only "
+        "a valid JSON object.\n\n"
         f"Original user request:\n{original_prompt}\n\n"
-        f"Previous invalid response:\n{invalid_response}\n\n"
-        f"Validation error:\n{validation_error}"
+        f"Previous invalid response:\n{invalid_answer}\n\n"
+        f"Problem:\n{problem}"
     )
 
 
 def create_contextual_user_prompt(
     prompt: str,
     conversation: list[ConversationMessage],
-    current_model: list[dict[str, Any]],
+    current_model: list[Instance],
+    current_code: str | None,
 ) -> str:
-    """Include the prior chat and current design when asking the AI to refine a model."""
-    if not conversation and not current_model:
+    """Includes the prior chat and current design when asking the AI to refine it."""
+    if not conversation and not current_model and not current_code:
         return prompt
 
-    context = {
-        "conversation": [message.model_dump(mode="json") for message in conversation],
-        "current_model": current_model,
+    context: dict[str, Any] = {
+        "conversation": [message.model_dump() for message in conversation],
+        "current_model": [instance.model_dump() for instance in current_model],
     }
+    if current_code:
+        context["current_build123d_code"] = current_code
+    context_json = json.dumps(context, indent=2, ensure_ascii=False)
     return (
         "Use this prior conversation and current model as context for the new request. "
         "The current model is the complete design to refine.\n\n"
-        f"{json.dumps(context, indent=2, ensure_ascii=False)}\n\n"
+        f"{context_json}\n\n"
         f"New user request:\n{prompt}"
     )
+
+
+async def build_answer(
+    answer_text: str, free_geometry: bool, catalog: dict[str, Template]
+) -> tuple[str, list[Instance], str | None, Layout | None]:
+    """
+    Turns the AI's answer into (reply, model, free geometry code, layout).
+    Raises ResponseFormatError, ModelValidationError or FreeGeometryError.
+    """
+    answer = parse_answer(answer_text, allow_free_geometry=free_geometry)
+    if answer.build123d_code and not answer.model:
+        layout = await asyncio.to_thread(execute_build123d_code, answer.build123d_code)
+        return answer.reply, [], answer.build123d_code, layout
+
+    model = instantiate_model(answer.model, catalog)
+    if not model:
+        return answer.reply, [], None, None
+    layout = await asyncio.to_thread(generate_layout, model, catalog)
+    return answer.reply, model, None, layout
 
 
 @app.post("/api/prompt", response_model=PromptResponse, response_model_by_alias=True)
 async def process_prompt(request: PromptRequest) -> PromptResponse:
     global active_layout
 
+    catalog = load_catalog()
     try:
-        current_model_instances = instantiate_model(request.current_model)
-    except ValueError as error:
+        current_model = instantiate_model(request.current_model, catalog)
+    except ModelValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    current_model = [
-        instance.model_dump(mode="json") for instance in current_model_instances
-    ]
 
-    config_path = BASE_DIR / "config.json"
-    with config_path.open("r", encoding="utf-8") as config_file:
-        config = json.load(config_file)
-    default_system_prompt = config.get("system-prompt") or config.get(
-        "system_prompt", "You are Nomo CAD assistant."
+    config = load_config()
+    base_prompt = setting(config, "system-prompt", DEFAULT_SYSTEM_PROMPT)
+    system_prompt = build_system_prompt(
+        base_prompt, catalog, request.free_geometry, request.language
     )
-    if request.free_geometry:
-        system_prompt = (
-            config.get("free-geometry-system-prompt")
-            or config.get("free_geometry_system_prompt")
-            or default_system_prompt
-        )
-    else:
-        system_prompt = default_system_prompt
-    full_system_prompt = build_system_prompt(
-        system_prompt, free_geometry=request.free_geometry, language=request.language
+    original_prompt = create_contextual_user_prompt(
+        request.prompt, request.conversation, current_model, request.current_code
     )
-    original_user_prompt = create_contextual_user_prompt(
-        request.prompt, request.conversation, current_model
-    )
-    current_user_prompt = original_user_prompt
+    user_prompt = original_prompt
+    model_repairs = 0
 
-    for attempt_number in range(MAX_LLM_ATTEMPTS):
+    for _ in range(MAX_AI_CALLS):
         try:
-            answer_text = await asyncio.to_thread(
-                call_llm, full_system_prompt, current_user_prompt, str(config_path)
-            )
+            answer_text = await asyncio.to_thread(call_llm, system_prompt, user_prompt)
         except (RuntimeError, ValueError, OSError) as error:
             # A missing or failing AI (not installed, not signed in, timeout, unknown
             # provider, missing key) is shown to the user instead of a bare HTTP 500
             logger.warning("The AI provider failed: %s", error)
-            return create_provider_error_response(request.prompt, error)
+            return error_response(request.prompt, f"Error: {error}")
         try:
-            reply, raw_model, build123d_code = parse_reply_with_code(
-                answer_text,
-                allow_free_geometry=request.free_geometry,
+            reply, model, code, layout = await build_answer(
+                answer_text, request.free_geometry, catalog
             )
-            if build123d_code is not None and not raw_model:
-                current_layout: (
-                    ModelLayout | FreeGeometryLayout | None
-                ) = await asyncio.to_thread(execute_build123d_code, build123d_code)
-                instantiated_instances = []
-                model_result = []
-            else:
-                build123d_code = None
-                instantiated_instances = instantiate_model(raw_model)
-                model_result = [
-                    instance.model_dump(mode="json")
-                    for instance in instantiated_instances
-                ]
-                current_layout = (
-                    generate_layout(instantiated_instances)
-                    if instantiated_instances
-                    else None
-                )
-        except (
-            ResponseFormatError,
-            ModelValidationError,
-            FreeGeometryError,
-        ) as error:
-            if attempt_number < MAX_LLM_ATTEMPTS - 1:
-                current_user_prompt = create_invalid_response_prompt(
-                    original_user_prompt, answer_text, str(error)
-                )
+        except ModelValidationError as error:
+            if model_repairs == MAX_MODEL_REPAIRS:
+                # The current model stays as it is, the user sees the violations
+                return error_response(request.prompt, str(error))
+            model_repairs += 1
+            user_prompt = create_repair_prompt(original_prompt, answer_text, str(error))
+            continue
+        except (ResponseFormatError, FreeGeometryError) as error:
+            user_prompt = create_repair_prompt(original_prompt, answer_text, str(error))
             continue
 
-        if current_layout is not None and current_layout.solids:
-            active_layout = current_layout
+        active_layout = layout
+        layout_details = None
+        if layout is not None:
             layout_details = {
-                "solid_count": len(current_layout.solids),
-                "bounding_box": current_layout.bounding_box.to_dict(),
+                "solid_count": layout.solid_count,
+                "bounding_box": layout.bounding_box(),
                 "stl_url": "/api/model/stl",
                 "step_url": "/api/model/step",
-                "free_geometry": build123d_code is not None,
+                "mesh_url": "/api/model/mesh",
+                "free_geometry": code is not None,
             }
-        else:
-            active_layout = None
-            layout_details = None
-
         return PromptResponse(
             status="ok",
             message=reply,
             prompt=request.prompt,
-            schema_version=SCHEMA_VERSION,
-            type=RESPONSE_TYPE,
             reply=reply,
-            result=model_result,
+            result=[instance.model_dump() for instance in model],
             layout=layout_details,
-            build123d_code=build123d_code,
+            build123d_code=code,
         )
 
-    return PromptResponse(
-        status="error",
-        message=INVALID_RESPONSE_MESSAGE,
-        prompt=request.prompt,
-        schema_version=SCHEMA_VERSION,
-        type=RESPONSE_TYPE,
-        reply=INVALID_RESPONSE_MESSAGE,
-        result=None,
-        layout=None,
+    return error_response(request.prompt, INVALID_RESPONSE_MESSAGE)
+
+
+def require_layout() -> Layout:
+    if active_layout is None:
+        raise HTTPException(status_code=404, detail="No 3D model generated yet.")
+    return active_layout
+
+
+def download(content: str, media_type: str, file_name: str) -> Response:
+    disposition = f'attachment; filename="{file_name}"'
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": disposition},
     )
 
 
 @app.get("/api/model/stl")
 async def download_model_stl() -> Response:
-    """Download the current layout as an ASCII STL file."""
-    if active_layout is None or not active_layout.solids:
-        raise HTTPException(status_code=404, detail="No 3D model layout generated yet.")
-    stl_content = active_layout.to_stl()
-    return Response(
-        content=stl_content,
-        media_type="model/stl",
-        headers={"Content-Disposition": 'attachment; filename="model.stl"'},
-    )
+    """The current model as an ASCII STL file."""
+    stl_content = await asyncio.to_thread(require_layout().to_stl)
+    return download(stl_content, "model/stl", "model.stl")
 
 
 @app.get("/api/model/step")
 async def download_model_step() -> Response:
-    """Download the current layout as an ISO 10303-21 STEP file."""
-    if active_layout is None or not active_layout.solids:
-        raise HTTPException(status_code=404, detail="No 3D model layout generated yet.")
-    step_content = active_layout.to_step()
-    return Response(
-        content=step_content,
-        media_type="model/step",
-        headers={"Content-Disposition": 'attachment; filename="model.step"'},
-    )
+    """The current model as an ISO 10303-21 STEP file."""
+    step_content = await asyncio.to_thread(require_layout().to_step)
+    return download(step_content, "model/step", "model.step")
 
 
-@app.post("/api/model/stl")
-async def export_stl_from_instances(
-    instances: list[dict[str, Any]],
-) -> Response:
-    """Export arbitrary model instances directly to an STL file."""
-    instantiated_instances = instantiate_model(instances)
-    model_layout = generate_layout(instantiated_instances)
-    stl_content = model_layout.to_stl()
-    return Response(
-        content=stl_content,
-        media_type="model/stl",
-        headers={"Content-Disposition": 'attachment; filename="model.stl"'},
-    )
+@app.get("/api/model/mesh")
+async def model_mesh() -> list[dict[str, Any]]:
+    """One triangle mesh per part of the current model, for the 3D view."""
+    return await asyncio.to_thread(require_layout().to_mesh)
 
 
-@app.post("/api/model/step")
-async def export_step_from_instances(
-    instances: list[dict[str, Any]],
-) -> Response:
-    """Export arbitrary model instances directly to an ISO 10303-21 STEP file."""
-    instantiated_instances = instantiate_model(instances)
-    model_layout = generate_layout(instantiated_instances)
-    step_content = model_layout.to_step()
-    return Response(
-        content=step_content,
-        media_type="model/step",
-        headers={"Content-Disposition": 'attachment; filename="model.step"'},
-    )
-
-
-# Serve static web assets (HTML, CSS, JS)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

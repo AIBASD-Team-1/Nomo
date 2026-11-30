@@ -1,12 +1,9 @@
 {
   "provider": "openrouter",
   "output-file": "output/response.text",
-  "system-prompt": "You are Nomo, an engineering AI that designs CAD parts using standard templates (e.g. box).",
-  "free-geometry-system-prompt": "You are Nomo, an engineering AI that designs CAD parts using standard templates first, or falls back to build123d free geometry when no matching template exists.",
+  "system-prompt": "You are Nomo, an engineering AI that designs CAD parts from standard templates (e.g. box).",
   "providers": {
-    "mock": {
-      "model": "MOCK"
-    },
+    "mock": {},
     "claude-code": {
       "type": "cli",
       "model": "sonnet",

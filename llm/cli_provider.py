@@ -53,10 +53,7 @@ class CliProvider(LLMProvider):
 
     def prompt_is_argument(self) -> bool:
         """True when the command has "{prompt}", otherwise the prompt goes to stdin."""
-        for part in self.command:
-            if PROMPT_PLACEHOLDER in part:
-                return True
-        return False
+        return any(PROMPT_PLACEHOLDER in part for part in self.command)
 
     def build_arguments(self, prompt_text: str) -> list[str]:
         """Returns the command line with the prompt, model and effort filled in."""

@@ -115,7 +115,7 @@ def test_output_that_is_not_utf8_does_not_crash():
 CONFIG = {
     "provider": "mock",
     "providers": {
-        "mock": {"model": "MOCK"},
+        "mock": {},
         "codex": {"type": "cli", "command": ["codex", "exec", "-"]},
     },
 }
@@ -177,12 +177,11 @@ def test_env_file_wins_over_personal_env_which_still_supplies_keys(
     preset_file = tmp_path / ".env.codex"
     preset_file.write_text("NOMO_PROVIDER=codex\n", encoding="utf-8")
 
-    llm_call.load_environment(str(config_path), str(preset_file))
-    provider = llm_call.get_provider(CONFIG)
+    environment = llm_call.load_environment(config_path, preset_file)
+    provider = llm_call.get_provider(CONFIG, environment)
 
     assert isinstance(provider, CliProvider)
-    assert os.environ["NOMO_TEST_KEY"] == "key-from-personal-env"
-    monkeypatch.delenv("NOMO_TEST_KEY")
+    assert environment["NOMO_TEST_KEY"] == "key-from-personal-env"
 
 
 def test_model_for_one_provider_does_not_leak_into_preset_provider(
@@ -211,8 +210,8 @@ def test_model_for_one_provider_does_not_leak_into_preset_provider(
     preset_file = tmp_path / ".env.codex"
     preset_file.write_text("NOMO_PROVIDER=codex\n", encoding="utf-8")
 
-    llm_call.load_environment(str(config_path), str(preset_file))
-    provider = llm_call.get_provider(config)
+    environment = llm_call.load_environment(config_path, preset_file)
+    provider = llm_call.get_provider(config, environment)
 
     assert provider.command == ["codex", "exec", "-"]
     assert provider.model == "codex-default"
@@ -323,14 +322,15 @@ def test_edited_personal_env_counts_without_restart(tmp_path, monkeypatch):
     personal_env_file.write_text(
         "NOMO_PROVIDER=mock\nNOMO_TEST_REMOVED=old\n", encoding="utf-8"
     )
-    llm_call.load_environment(str(config_path))
-    assert os.environ["NOMO_PROVIDER"] == "mock"
+    first_environment = llm_call.load_environment(config_path)
+    assert first_environment["NOMO_PROVIDER"] == "mock"
 
     personal_env_file.write_text("NOMO_PROVIDER=codex\n", encoding="utf-8")
-    llm_call.load_environment(str(config_path))
+    second_environment = llm_call.load_environment(config_path)
 
-    assert os.environ["NOMO_PROVIDER"] == "codex"
-    assert "NOMO_TEST_REMOVED" not in os.environ
+    assert second_environment["NOMO_PROVIDER"] == "codex"
+    assert "NOMO_TEST_REMOVED" not in second_environment
+    assert "NOMO_PROVIDER" not in os.environ
 
 
 def test_shell_variable_wins_over_env_files_on_every_load(tmp_path, monkeypatch):
@@ -338,7 +338,6 @@ def test_shell_variable_wins_over_env_files_on_every_load(tmp_path, monkeypatch)
     config_path = tmp_path / "config.json"
     (tmp_path / ".env").write_text("NOMO_PROVIDER=mock\n", encoding="utf-8")
 
-    llm_call.load_environment(str(config_path))
-    llm_call.load_environment(str(config_path))
+    environment = llm_call.load_environment(config_path)
 
-    assert os.environ["NOMO_PROVIDER"] == "copilot"
+    assert environment["NOMO_PROVIDER"] == "copilot"

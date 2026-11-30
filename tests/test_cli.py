@@ -1,7 +1,6 @@
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -19,17 +18,10 @@ def write_mock_config(tmp_path, output_file):
     return config_path
 
 
-def test_load_config_returns_defaults_when_file_is_missing(tmp_path):
-    config = cli.load_config(str(tmp_path / "missing.json"))
-
-    assert config["provider"] == "mock"
-    assert config["output-file"] == "output/response.text"
-
-
 def test_load_config_reads_existing_file(tmp_path):
     config_path = write_mock_config(tmp_path, tmp_path / "response.text")
 
-    config = cli.load_config(str(config_path))
+    config = cli.load_config(config_path)
 
     assert config["provider"] == "mock"
     assert config["system-prompt"] == "DUMMY"
@@ -52,18 +44,22 @@ def test_main_writes_response_to_output_file(tmp_path, monkeypatch):
 
     cli.main()
 
-    assert "Build a box" in output_path.read_text(encoding="utf-8")
+    assert '"template": "box"' in output_path.read_text(encoding="utf-8")
 
 
 def test_main_asks_for_prompt_when_no_argument_is_given(tmp_path, monkeypatch):
     output_path = tmp_path / "response.text"
     config_path = write_mock_config(tmp_path, output_path)
+    prompts = []
     monkeypatch.setattr(sys, "argv", ["cli.py", "--config", str(config_path)])
-    monkeypatch.setattr("builtins.input", lambda message: "Interactive box")
+    monkeypatch.setattr(
+        "builtins.input", lambda message: prompts.append(message) or "Interactive box"
+    )
 
     cli.main()
 
-    assert "Interactive box" in output_path.read_text(encoding="utf-8")
+    assert prompts == ["\nEnter your user prompt: "]
+    assert output_path.exists()
 
 
 def test_main_exits_with_error_for_empty_prompt(tmp_path, monkeypatch):
@@ -130,10 +126,10 @@ def test_main_exits_with_130_when_interrupted_during_call(tmp_path, monkeypatch)
     config_path = write_mock_config(tmp_path, tmp_path / "response.text")
     monkeypatch.setattr(sys, "argv", ["cli.py", "A box", "--config", str(config_path)])
 
-    def interrupted_call(system_prompt, user_prompt, provider):
+    def interrupted_call(self, system_prompt, user_prompt):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "call_llm", interrupted_call)
+    monkeypatch.setattr("llm.mock.MockProvider.call", interrupted_call)
 
     with pytest.raises(SystemExit) as exit_info:
         cli.main()
@@ -156,17 +152,8 @@ def test_main_does_not_save_when_output_file_is_empty(tmp_path, monkeypatch):
 
 
 def test_cli_execution_with_mock(tmp_path):
-    # Create temporary mock config
-    mock_config = tmp_path / "mock_config.json"
-    mock_config.write_text(
-        "{\n"
-        '  "provider": "mock",\n'
-        '  "output-file": "output/response.text",\n'
-        '  "system-prompt": "DUMMY",\n'
-        '  "providers": { "mock": { "model": "MOCK" } }\n'
-        "}\n",
-        encoding="utf-8",
-    )
+    output_file = tmp_path / "response.text"
+    mock_config = write_mock_config(tmp_path, output_file)
 
     prompt = "Test table 200 x 100 cm"
     result = subprocess.run(
@@ -179,14 +166,8 @@ def test_cli_execution_with_mock(tmp_path):
     # Check CLI output
     assert "Calling LLM..." in result.stdout
     assert "--- LLM Response ---" in result.stdout
-    assert "Mock LLM Response" in result.stdout
-    assert prompt in result.stdout
-
-    # Check output file
-    output_file = Path("output/response.text")
-    assert output_file.exists()
-    content = output_file.read_text(encoding="utf-8")
-    assert prompt in content
+    assert "Mock AI" in result.stdout
+    assert "Mock AI" in output_file.read_text(encoding="utf-8")
 
 
 def test_cli_shows_provider_error_without_traceback(tmp_path):

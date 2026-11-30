@@ -10,5 +10,6 @@
     }
   },
   "rules": [],
-  "origin": "lowest point of the sphere; centre at height diameter / 2"
+  "origin": "lowest point of the sphere; centre at height diameter / 2",
+  "geometry": "Sphere(diameter / 2, align=(Align.CENTER, Align.CENTER, Align.MIN))"
 }
