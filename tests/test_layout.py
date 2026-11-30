@@ -296,7 +296,7 @@ def test_execute_build123d_code_rejects_unsafe_or_invalid_code():
     with pytest.raises(FreeGeometryError, match="Disallowed function call 'open'"):
         execute_build123d_code("open('/etc/passwd')\nresult = Box(10, 10, 10)")
 
-    with pytest.raises(FreeGeometryError, match="Disallowed dunder attribute"):
+    with pytest.raises(FreeGeometryError, match="Disallowed private attribute"):
         execute_build123d_code("x = ().__class__\nresult = Box(10, 10, 10)")
 
     with pytest.raises(FreeGeometryError, match="did not produce a valid 3D shape"):
@@ -304,3 +304,19 @@ def test_execute_build123d_code_rejects_unsafe_or_invalid_code():
 
     with pytest.raises(FreeGeometryError, match="Error executing build123d code"):
         execute_build123d_code("result = UnknownFunction(10)")
+
+
+def test_execute_build123d_code_has_no_way_to_the_operating_system():
+    import pytest
+
+    escapes = [
+        "build123d.os.system('echo escaped')",
+        "import build123d\nbuild123d.os.system('echo escaped')",
+        "export_stl(Box(1, 1, 1), 'escaped.stl')",
+        "import_step('model.step')",
+        "Mesher().write('escaped.3mf')",
+        "x = Box(1, 1, 1)._wrapped",
+    ]
+    for escape in escapes:
+        with pytest.raises(FreeGeometryError):
+            execute_build123d_code(f"{escape}\nresult = Box(10, 10, 10)")

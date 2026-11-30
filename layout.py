@@ -6,6 +6,7 @@ import re
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from catalog import TemplateInstance, Vector3
@@ -852,6 +853,25 @@ class FreeGeometryLayout:
         return self.step_content
 
 
+# Names in build123d.__all__ that read or write files
+FILE_ACCESS_NAME_PREFIXES = ("export", "import", "mesher")
+
+
+def build123d_namespace() -> dict[str, Any]:
+    """
+    The build123d classes and functions the AI's code may use: build123d.__all__
+    without the ones that read or write files. No modules, so no way to os or sys.
+    """
+    import build123d
+
+    namespace = {}
+    for name in build123d.__all__:
+        is_file_access = name.lower().startswith(FILE_ACCESS_NAME_PREFIXES)
+        if not is_file_access:
+            namespace[name] = getattr(build123d, name)
+    return namespace
+
+
 def validate_build123d_ast(code_text: str) -> ast.Module:
     """Validate that the LLM-generated Python code only uses safe build123d/math constructs."""
     try:
@@ -882,9 +902,9 @@ def validate_build123d_ast(code_text: str) -> ast.Module:
                         f"Disallowed function call '{node.func.id}' in build123d code."
                     )
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__") and node.attr.endswith("__"):
+            if node.attr.startswith("_"):
                 raise FreeGeometryError(
-                    f"Disallowed dunder attribute access '{node.attr}' in build123d code."
+                    f"Disallowed private attribute access '{node.attr}' in build123d code."
                 )
 
     return parsed_tree
@@ -924,11 +944,7 @@ def execute_build123d_code(code_text: str) -> FreeGeometryLayout:
 
     parsed_tree = validate_build123d_ast(normalized_code)
 
-    build123d_public_symbols = {
-        name: getattr(build123d, name)
-        for name in dir(build123d)
-        if not name.startswith("_")
-    }
+    build123d_public_symbols = build123d_namespace()
     # Lowercase aliases and helper functions that LLMs frequently confuse with OpenSCAD
     build123d_llm_aliases = {
         "box": build123d.Box,
@@ -943,6 +959,7 @@ def execute_build123d_code(code_text: str) -> FreeGeometryLayout:
             else build123d.Pos(*offset)
         ),
     }
+    build123d_import = SimpleNamespace(**build123d_public_symbols)
 
     def safe_import(
         name: str,
@@ -953,7 +970,7 @@ def execute_build123d_code(code_text: str) -> FreeGeometryLayout:
     ) -> Any:
         root_name = name.split(".")[0]
         if root_name == "build123d":
-            return build123d
+            return build123d_import
         if root_name == "math":
             return math
         raise ImportError(f"Import of '{name}' is not permitted.")
@@ -991,11 +1008,13 @@ def execute_build123d_code(code_text: str) -> FreeGeometryLayout:
     execution_namespace: dict[str, Any] = {
         "__builtins__": safe_builtins,
         "math": math,
-        "build123d": build123d,
+        "build123d": build123d_import,
         **build123d_llm_aliases,
         **build123d_public_symbols,
     }
 
+    # ponytail: in-process sandbox without a timeout; an endless loop blocks a worker
+    # thread. Run it in a subprocess or container if Nomo is ever exposed publicly.
     try:
         compiled_code = compile(parsed_tree, filename="<build123d_code>", mode="exec")
         exec(compiled_code, execution_namespace, execution_namespace)
