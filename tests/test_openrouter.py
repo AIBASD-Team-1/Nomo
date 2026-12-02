@@ -7,39 +7,6 @@ import pytest
 from llm.openrouter import OpenRouterProvider
 
 
-def test_openrouter_provider_resolves_api_key_from_environment(monkeypatch):
-    monkeypatch.setenv("MY_OPENROUTER_KEY", "secret-key")
-
-    provider = OpenRouterProvider(api_key="MY_OPENROUTER_KEY")
-
-    assert provider.api_key == "secret-key"
-
-
-def test_openrouter_provider_accepts_raw_api_key(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    provider = OpenRouterProvider(api_key="sk-raw-key")
-
-    assert provider.api_key == "sk-raw-key"
-
-
-def test_openrouter_provider_cleans_quotes_and_bearer_prefix(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", '"Bearer token-123"')
-
-    provider = OpenRouterProvider()
-
-    assert provider.api_key == "token-123"
-
-
-def test_openrouter_provider_returns_mock_reply_for_mock_model():
-    provider = OpenRouterProvider(model="MOCK")
-
-    reply = provider.call("system", "Build a box")
-
-    assert "OpenRouter Mock Response" in reply
-    assert "Build a box" in reply
-
-
 def test_openrouter_provider_requires_api_key(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     provider = OpenRouterProvider(model="test/model:free")
@@ -66,13 +33,12 @@ def test_openrouter_provider_sends_request_and_returns_message(fake_urlopen):
     ]
 
 
-def test_openrouter_provider_returns_raw_json_without_choices(fake_urlopen):
+def test_openrouter_provider_raises_when_there_is_no_answer(fake_urlopen):
     fake_urlopen.body = {"error": "no choices"}
     provider = OpenRouterProvider(model="test/model:free", api_key="sk-test-key")
 
-    reply = provider.call("system", "prompt")
-
-    assert json.loads(reply) == fake_urlopen.body
+    with pytest.raises(RuntimeError, match="no choices"):
+        provider.call("system", "prompt")
 
 
 def test_openrouter_provider_raises_runtime_error_for_http_error(fake_urlopen):

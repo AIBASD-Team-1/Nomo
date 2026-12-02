@@ -78,4 +78,4 @@ Every kind of part becomes a template behind this one contract: generic shapes, 
 
 ## Not yet
 
-Connection points between parts, materials, templates other than `box`, and native CAD file formats.
+Connection points between parts, materials, and native CAD file formats other than STEP.

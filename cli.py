@@ -1,24 +1,18 @@
 import argparse
-import json
-import os
 import sys
 from pathlib import Path
 
-from catalog import build_system_prompt
-from llm import call_llm
-from llm.call import get_provider, load_environment
+from catalog import build_system_prompt, load_catalog
+from llm.call import (
+    CONFIG_PATH,
+    get_provider,
+    load_config,
+    load_environment,
+    setting,
+)
 
-
-def load_config(config_path: str = "config.json") -> dict:
-    """Load configuration from JSON file."""
-    if not os.path.exists(config_path):
-        return {
-            "provider": "mock",
-            "system-prompt": "You are Nomo, an engineering AI assistant that generates CAD models.",
-            "output-file": "output/response.text",
-        }
-    with open(config_path, encoding="utf-8") as f:
-        return json.load(f)
+DEFAULT_OUTPUT_FILE = "output/response.text"
+DEFAULT_SYSTEM_PROMPT = "You are Nomo CAD assistant."
 
 
 def save_response(text: str, output_path: str) -> None:
@@ -38,8 +32,8 @@ def main():
     )
     parser.add_argument(
         "--config",
-        default="config.json",
-        help="Path to config.json (default: config.json)",
+        default=str(CONFIG_PATH),
+        help="Path to config.json (default: the one next to cli.py)",
     )
     parser.add_argument(
         "--env-file",
@@ -47,23 +41,18 @@ def main():
     )
     args = parser.parse_args()
     try:
-        load_environment(args.config, args.env_file)
+        environment = load_environment(args.config, args.env_file)
     except FileNotFoundError as error:
         parser.error(str(error))
 
     config = load_config(args.config)
-    system_prompt = config.get("system-prompt") or config.get(
-        "system_prompt", "You are Nomo CAD assistant."
-    )
-    output_file = config.get("output-file") or config.get(
-        "output_file", "output/response.text"
-    )
+    base_prompt = setting(config, "system-prompt", DEFAULT_SYSTEM_PROMPT)
+    output_file = setting(config, "output-file", DEFAULT_OUTPUT_FILE)
 
-    # 1. User can enter a prompt in the CLI (via argument or interactively)
     prompt = args.prompt
     if not prompt:
         print("=== Nomo CAD CLI ===")
-        active_provider = os.getenv("NOMO_PROVIDER") or config.get("provider")
+        active_provider = environment.get("NOMO_PROVIDER") or config.get("provider")
         print(f"Active Provider: {active_provider}")
         try:
             prompt = input("\nEnter your user prompt: ").strip()
@@ -75,16 +64,11 @@ def main():
         print("Error: No prompt provided. Exiting.")
         sys.exit(1)
 
-    # 2. Implement LLM call (pass system prompt and user prompt)
     print("\nCalling LLM...")
     try:
-        # The env files were loaded once above, so call_llm gets the provider
-        provider = get_provider(config)
-        response_text = call_llm(
-            system_prompt=build_system_prompt(system_prompt),
-            user_prompt=prompt,
-            provider=provider,
-        )
+        provider = get_provider(config, environment)
+        system_prompt = build_system_prompt(base_prompt, load_catalog())
+        response_text = provider.call(system_prompt, prompt)
     except (RuntimeError, ValueError, OSError) as error:
         # A missing or failing AI (not installed, not signed in, timeout, unknown
         # provider, missing key): its message is enough, a traceback only hides it
@@ -94,12 +78,10 @@ def main():
         print("\nAborted.")
         sys.exit(130)
 
-    # 3. User receives a text response from the LLM
     print("\n--- LLM Response ---")
     print(response_text)
     print("--------------------")
 
-    # 4. Write response to file
     if output_file:
         save_response(response_text, output_file)
 

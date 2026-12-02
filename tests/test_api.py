@@ -119,7 +119,7 @@ def test_index_contains_free_geometry_toggle_and_app_js_sends_flag():
 def test_prompt_request_sends_interface_language_to_the_ai(monkeypatch):
     captured_system_prompts = []
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         captured_system_prompts.append(system_prompt)
         return '{"reply": "Mock reply", "model": []}'
 
@@ -135,7 +135,7 @@ def test_prompt_request_sends_interface_language_to_the_ai(monkeypatch):
 def test_prompt_request_accepts_free_geometry_toggle_flag(monkeypatch):
     captured_system_prompts = []
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         captured_system_prompts.append(system_prompt)
         return '{"reply": "Mock reply", "model": []}'
 
@@ -186,9 +186,7 @@ def test_prompt_endpoint_returns_valid_json_contract(monkeypatch):
     monkeypatch.setattr(
         main,
         "call_llm",
-        lambda system_prompt, user_prompt, config_path: (
-            '{"reply": "Mock reply", "model": []}'
-        ),
+        lambda system_prompt, user_prompt: '{"reply": "Mock reply", "model": []}',
     )
     response = client.post("/api/prompt", json={"prompt": prompt_text})
 
@@ -216,7 +214,7 @@ def test_prompt_endpoint_retries_invalid_answer_with_validation_error(monkeypatc
         ]
     )
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         user_prompts.append(user_prompt)
         return next(answers)
 
@@ -229,7 +227,7 @@ def test_prompt_endpoint_retries_invalid_answer_with_validation_error(monkeypatc
     assert len(user_prompts) == 2
     assert prompt_text in user_prompts[1]
     assert "Previous invalid response" in user_prompts[1]
-    assert "Validation error" in user_prompts[1]
+    assert "Problem:" in user_prompts[1]
     assert "id" in user_prompts[1]
 
 
@@ -245,7 +243,7 @@ def test_prompt_endpoint_includes_conversation_and_current_model(monkeypatch):
         }
     ]
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         user_prompts.append(user_prompt)
         return '{"reply": "Made it longer", "model": []}'
 
@@ -270,7 +268,7 @@ def test_prompt_endpoint_includes_conversation_and_current_model(monkeypatch):
 
 
 def test_prompt_endpoint_rejects_invalid_current_model_without_calling_ai(monkeypatch):
-    def unexpected_call_llm(system_prompt, user_prompt, config_path):
+    def unexpected_call_llm(system_prompt, user_prompt):
         pytest.fail("The AI should not be called with an invalid current model.")
 
     monkeypatch.setattr(main, "call_llm", unexpected_call_llm)
@@ -309,7 +307,7 @@ def test_prompt_endpoint_clears_previous_layout_when_refinement_removes_model(
         ]
     )
     monkeypatch.setattr(
-        main, "call_llm", lambda system_prompt, user_prompt, config_path: next(answers)
+        main, "call_llm", lambda system_prompt, user_prompt: next(answers)
     )
 
     first_response = client.post("/api/prompt", json={"prompt": "Make a box"})
@@ -332,7 +330,7 @@ def test_prompt_endpoint_clears_previous_layout_when_refinement_removes_model(
 def test_prompt_endpoint_returns_error_after_ten_invalid_answers(monkeypatch):
     invalid_responses = []
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         invalid_responses.append(user_prompt)
         return "Invalid response that must not reach the user"
 
@@ -341,7 +339,7 @@ def test_prompt_endpoint_returns_error_after_ten_invalid_answers(monkeypatch):
 
     assert response.status_code == 200
     data = response.json()
-    assert len(invalid_responses) == main.MAX_LLM_ATTEMPTS
+    assert len(invalid_responses) == main.MAX_AI_CALLS
     assert data["status"] == "error"
     assert data["reply"] == main.INVALID_RESPONSE_MESSAGE
     assert data["result"] is None
@@ -349,7 +347,7 @@ def test_prompt_endpoint_returns_error_after_ten_invalid_answers(monkeypatch):
 
 
 def test_prompt_endpoint_shows_provider_error_to_the_user(monkeypatch):
-    def failing_call_llm(system_prompt, user_prompt, config_path):
+    def failing_call_llm(system_prompt, user_prompt):
         raise RuntimeError("'claude' was not found. Install it and sign in.")
 
     monkeypatch.setattr(main, "call_llm", failing_call_llm)
@@ -388,7 +386,7 @@ def test_prompt_endpoint_instantiates_templates_and_populates_defaults(monkeypat
     monkeypatch.setattr(
         main,
         "call_llm",
-        lambda system_prompt, user_prompt, config_path: (
+        lambda system_prompt, user_prompt: (
             '{"reply": "A box", "model": [{"id": "box_1", "template": "box", '
             '"parameters": {"length": 250}, '
             '"position": {"x": 10, "y": 20, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}}]}'
@@ -426,7 +424,7 @@ def test_prompt_endpoint_retries_on_model_validation_error(monkeypatch):
         ]
     )
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         user_prompts.append(user_prompt)
         return next(answers)
 
@@ -437,7 +435,7 @@ def test_prompt_endpoint_retries_on_model_validation_error(monkeypatch):
     assert data["status"] == "ok"
     assert data["reply"] == "fixed"
     assert len(user_prompts) == 2
-    assert "Validation error" in user_prompts[1]
+    assert "Problem:" in user_prompts[1]
     assert "Unknown parameter 'unknown_param'" in user_prompts[1]
 
 
@@ -454,7 +452,7 @@ def test_download_stl_and_step_after_prompt(monkeypatch):
     monkeypatch.setattr(
         main,
         "call_llm",
-        lambda system_prompt, user_prompt, config_path: (
+        lambda system_prompt, user_prompt: (
             '{"reply": "A box", "model": [{"id": "box_1", "template": "box", '
             '"parameters": {"length": 120, "width": 80, "height": 40}, '
             '"position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}}]}'
@@ -475,7 +473,7 @@ def test_download_stl_and_step_after_prompt(monkeypatch):
     assert 'attachment; filename="model.stl"' in stl_response.headers.get(
         "content-disposition", ""
     )
-    assert "solid nomo_layout" in stl_response.text
+    assert stl_response.text.startswith("solid")
 
     # Test GET STEP
     step_response = client.get("/api/model/step")
@@ -488,32 +486,12 @@ def test_download_stl_and_step_after_prompt(monkeypatch):
     assert "MANIFOLD_SOLID_BREP" in step_response.text
 
 
-def test_export_endpoints_with_direct_post():
-    payload = [
-        {
-            "id": "direct_box",
-            "template": "box",
-            "parameters": {"length": 100.0, "width": 50.0, "height": 25.0},
-            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
-            "rotation": {"x": 0.0, "y": 0.0, "z": 0.0},
-        }
-    ]
-    stl_response = client.post("/api/model/stl", json=payload)
-    assert stl_response.status_code == 200
-    assert "solid nomo_layout" in stl_response.text
-
-    step_response = client.post("/api/model/step", json=payload)
-    assert step_response.status_code == 200
-    assert "ISO-10303-21;" in step_response.text
-    assert "MANIFOLD_SOLID_BREP('direct_box'" in step_response.text
-
-
 def test_free_geometry_fallback_runs_build123d_and_exports_stl(monkeypatch):
     main.active_layout = None
     monkeypatch.setattr(
         main,
         "call_llm",
-        lambda system_prompt, user_prompt, config_path: (
+        lambda system_prompt, user_prompt: (
             '{"reply": "No cone template exists, generated free geometry with build123d.", '
             '"model": [], '
             '"build123d_code": "from build123d import *\\nresult = Cone(bottom_radius=40, top_radius=0, height=80)"}'
@@ -540,7 +518,7 @@ def test_free_geometry_fallback_runs_build123d_and_exports_stl(monkeypatch):
     stl_response = client.get("/api/model/stl")
     assert stl_response.status_code == 200
     assert "model/stl" in stl_response.headers.get("content-type", "")
-    assert "solid nomo_layout" in stl_response.text
+    assert stl_response.text.startswith("solid")
     assert "facet normal" in stl_response.text
     assert "vertex" in stl_response.text
 
@@ -560,7 +538,7 @@ def test_free_geometry_fallback_retries_when_build123d_code_fails(monkeypatch):
         ]
     )
 
-    def mock_call_llm(system_prompt, user_prompt, config_path):
+    def mock_call_llm(system_prompt, user_prompt):
         user_prompts.append(user_prompt)
         return next(answers)
 
@@ -579,3 +557,66 @@ def test_free_geometry_fallback_retries_when_build123d_code_fails(monkeypatch):
     assert data["layout"]["free_geometry"] is True
     assert len(user_prompts) == 2
     assert "NonExistentPrimitive" in user_prompts[1]
+
+
+BOX_WITH_UNKNOWN_PARAMETER = (
+    '{"reply": "bad", "model": [{"id": "box_1", "template": "box", '
+    '"parameters": {"depth": 10}, '
+    '"position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}}]}'
+)
+
+
+def test_invalid_model_gets_three_repairs_then_the_user_sees_the_violations(
+    monkeypatch,
+):
+    user_prompts = []
+
+    def mock_call_llm(system_prompt, user_prompt):
+        user_prompts.append(user_prompt)
+        return BOX_WITH_UNKNOWN_PARAMETER
+
+    monkeypatch.setattr(main, "call_llm", mock_call_llm)
+    response = client.post("/api/prompt", json={"prompt": "A deep box"})
+
+    data = response.json()
+    assert len(user_prompts) == 1 + main.MAX_MODEL_REPAIRS
+    assert data["status"] == "error"
+    assert "Unknown parameter 'depth'" in data["reply"]
+    assert data["result"] is None
+
+
+def test_mesh_endpoint_returns_one_mesh_per_part(monkeypatch):
+    two_boxes = (
+        '{"reply": "Two boxes", "model": ['
+        '{"id": "a", "template": "box", "parameters": {}, '
+        '"position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}}, '
+        '{"id": "b", "template": "box", "parameters": {}, '
+        '"position": {"x": 300, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}}]}'
+    )
+    monkeypatch.setattr(main, "call_llm", lambda system_prompt, user_prompt: two_boxes)
+    prompt_data = client.post("/api/prompt", json={"prompt": "Two boxes"}).json()
+
+    meshes = client.get(prompt_data["layout"]["mesh_url"]).json()
+
+    assert [mesh["id"] for mesh in meshes] == ["a", "b"]
+    assert len(meshes[0]["triangles"]) == 12 * 3
+
+
+def test_free_geometry_code_of_the_current_design_goes_to_the_ai(monkeypatch):
+    user_prompts = []
+
+    def mock_call_llm(system_prompt, user_prompt):
+        user_prompts.append(user_prompt)
+        return '{"reply": "ok", "model": []}'
+
+    monkeypatch.setattr(main, "call_llm", mock_call_llm)
+    client.post(
+        "/api/prompt",
+        json={
+            "prompt": "Make it taller",
+            "current_code": "result = Cone(40, 0, 80)",
+            "free_geometry": True,
+        },
+    )
+
+    assert "result = Cone(40, 0, 80)" in user_prompts[0]

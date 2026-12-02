@@ -16,5 +16,6 @@
     }
   },
   "rules": [],
-  "origin": "centre of the bottom face; axis along Z"
+  "origin": "centre of the bottom face; axis along Z",
+  "geometry": "Cylinder(diameter / 2, height, align=(Align.CENTER, Align.CENTER, Align.MIN))"
 }

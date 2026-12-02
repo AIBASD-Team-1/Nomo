@@ -22,26 +22,27 @@ def test_call_llm_loads_env_file_next_to_config(tmp_path, monkeypatch):
     )
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
-    class EnvironmentProvider:
+    class KeyProvider:
+        def __init__(self, api_key, **settings):
+            self.api_key = api_key
+
         def call(self, system_prompt: str, user_prompt: str) -> str:
-            return os.environ["OPENROUTER_API_KEY"]
+            return self.api_key
 
-    monkeypatch.setattr(
-        llm_call, "OpenRouterProvider", lambda **kwargs: EnvironmentProvider()
-    )
+    monkeypatch.setattr(llm_call, "OpenRouterProvider", KeyProvider)
 
-    result = llm_call.call_llm("system", "prompt", str(config_path))
+    result = llm_call.call_llm("system", "prompt", config_path)
 
     assert result == "test-key-from-env-file"
+    assert "OPENROUTER_API_KEY" not in os.environ
 
 
 def test_call_llm_uses_mock_when_config_file_is_missing(tmp_path):
     missing_config_path = tmp_path / "missing.json"
 
-    result = llm_call.call_llm("system", "Build a box", str(missing_config_path))
+    result = llm_call.call_llm("system", "Build a box", missing_config_path)
 
-    assert "Mock LLM Response" in result
-    assert "Build a box" in result
+    assert json.loads(result)["model"][0]["template"] == "box"
 
 
 def test_openrouter_model_from_environment_overrides_config(monkeypatch):
@@ -63,7 +64,7 @@ def test_openrouter_missing_key_error_does_not_show_configured_value(monkeypatch
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     config = {
         "provider": "openrouter",
-        "providers": {"openrouter": {"api_key": "Bearer raw-secret-in-config"}},
+        "providers": {"openrouter": {"api_key": "raw-secret-in-config"}},
     }
     provider = llm_call.get_provider(config)
 
@@ -124,7 +125,6 @@ def test_openrouter_unset_named_variable_falls_back_to_default(monkeypatch):
     provider = llm_call.get_provider(config)
 
     assert provider.api_key == "sk-or-default-key"
-    assert provider.api_key_name == "OPENROUTER_API_KEY"
 
 
 def test_openrouter_named_variable_wins_over_default(monkeypatch):
@@ -150,4 +150,3 @@ def test_openrouter_api_key_accepts_kebab_case(monkeypatch):
     provider = llm_call.get_provider(config)
 
     assert provider.api_key == "sk-or-named-key"
-    assert provider.api_key_name == "MY_OPENROUTER_KEY"

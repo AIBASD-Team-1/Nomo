@@ -7,7 +7,6 @@
     --text-secondary: #475569;
     --text-muted: #94a3b8;
     --primary: #2563eb;
-    --primary-hover: #1d4ed8;
     --btn-bg: #2563eb;
     --btn-hover: #1d4ed8;
     --primary-light: #eff6ff;
@@ -16,7 +15,6 @@
     --user-text: #ffffff;
     --code-bg: #0f172a;
     --code-text: #e2e8f0;
-    --success: #16a34a;
     --warning-bg: #fffbeb;
     --warning-text: #b45309;
     --warning-border: #fde68a;
@@ -41,7 +39,6 @@
     --radius-md: 10px;
     --radius-lg: 14px;
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
     color-scheme: light;
 }
 
@@ -54,17 +51,14 @@
     --text-secondary: #cbd5e1;
     --text-muted: #8493a8;
     --primary: #60a5fa;
-    --primary-hover: #3b82f6;
     --btn-bg: #2563eb;
     --btn-hover: #1d4ed8;
     --primary-light: #172554;
-    --assistant-bg: #1e293b;
     --assistant-bg: #1e293b;
     --user-bg: #2563eb;
     --user-text: #ffffff;
     --code-bg: #020617;
     --code-text: #e2e8f0;
-    --success: #4ade80;
     --warning-bg: #422006;
     --warning-text: #fcd34d;
     --warning-border: #78350f;
@@ -81,13 +75,11 @@
     --badge-warning-bg: #78350f;
     --badge-warning-text: #fcd34d;
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
-    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.5);
     color-scheme: dark;
 }
 
 /* Colour-blind safe palette: blue = success, orange = warning/error (no red/green pair) */
 :root[data-palette="colour-blind"] {
-    --success: #1d4ed8;
     --badge-success-bg: #dbeafe;
     --badge-success-text: #1e40af;
     --badge-warning-bg: #ffedd5;
@@ -98,7 +90,6 @@
 }
 
 :root[data-theme="dark"][data-palette="colour-blind"] {
-    --success: #93c5fd;
     --badge-success-bg: #1e3a8a;
     --badge-success-text: #dbeafe;
     --badge-warning-bg: #7c2d12;
@@ -434,16 +425,6 @@ body {
     border: 1px solid var(--warning-border);
 }
 
-.rule-alert {
-    margin-bottom: 0.5rem;
-    padding: 0.5rem 0.75rem;
-    background-color: var(--warning-bg);
-    color: var(--warning-text);
-    border: 1px solid var(--warning-border);
-    border-radius: var(--radius-sm);
-    font-size: 0.82rem;
-}
-
 .quick-prompts {
     padding: 0.5rem 1rem;
     display: flex;
@@ -531,6 +512,11 @@ body {
 
 [dir="rtl"] .send-icon {
     transform: scaleX(-1);
+}
+
+.primary-btn:not(.loading) .spinner,
+.primary-btn.loading .send-icon {
+    display: none;
 }
 
 .spinner {
@@ -622,10 +608,6 @@ body {
 
 .view-section.active {
     display: block;
-}
-
-.view-section.hidden {
-    display: none !important;
 }
 
 /* 3D Model View */

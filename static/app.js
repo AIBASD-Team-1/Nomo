@@ -43,6 +43,7 @@ const TRANSLATIONS = {
         hideEdges: "Hide Edges",
         showEdges: "Show Edges",
         partCount: "Parts:",
+        itemCount: "{count} items",
         freeGeometry: "Free geometry",
         freeGeometryHint: "Allow LLM to generate free geometry when no matching template exists",
         chatBadge: "Chat",
@@ -88,6 +89,7 @@ const TRANSLATIONS = {
         hideEdges: "إخفاء الحواف",
         showEdges: "إظهار الحواف",
         partCount: "عدد القطع:",
+        itemCount: "عدد العناصر: {count}",
         freeGeometry: "هندسة حرة",
         freeGeometryHint: "السماح بإنشاء هندسة حرة عند عدم وجود قالب مناسب",
         chatBadge: "محادثة",
@@ -107,56 +109,58 @@ function translate(key) {
     return TRANSLATIONS[currentLanguage()][key];
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-    // Three.js CAD 3D View Renderer state
-    let scene = null;
-    let camera = null;
-    let renderer = null;
-    let cadGroup = null;
-    let gridHelper = null;
-    let axesHelper = null;
-    let edgesList = [];
-    let showEdges = true;
+function formatNumber(count) {
+    return count.toLocaleString(currentLanguage() === "ar" ? "ar-SA" : "en");
+}
 
-    // Orbit navigation state
-    let isDragging = false;
-    let isPanning = false;
-    let previousPointer = { x: 0, y: 0 };
-    let cameraTarget = null;
-    let cameraSpherical = { radius: 1500, theta: Math.PI / 4, phi: Math.PI / 3 };
+// Remembers a setting in this browser; without storage it just won't persist
+function remember(key, value) {
+    try {
+        localStorage.setItem(key, value);
+    } catch (storageError) {}
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    const root = document.documentElement;
+    let viewer;
+    try {
+        viewer = createViewer(document.getElementById("three-canvas"));
+    } catch (webglError) {
+        // Without WebGL the chat and the JSON views still work
+        console.error("3D view unavailable:", webglError);
+        const doNothing = () => {};
+        viewer = {
+            showParts: doNothing,
+            resetCamera: doNothing,
+            resize: doNothing,
+            setTheme: doNothing,
+            toggleEdges: () => true,
+        };
+    }
 
     // Theme toggle
     const themeToggle = document.getElementById("theme-toggle");
 
     function applyTheme(theme) {
-        document.documentElement.setAttribute("data-theme", theme);
+        root.setAttribute("data-theme", theme);
         const label = translate(theme === "dark" ? "toLight" : "toDark");
         themeToggle.setAttribute("aria-label", label);
         themeToggle.title = label;
-        if (typeof updateThreeTheme === "function") {
-            updateThreeTheme(theme);
-        }
+        viewer.setTheme(theme);
     }
 
-    applyTheme(document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark");
-
     themeToggle.addEventListener("click", () => {
-        const next =
-            document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-        applyTheme(next);
-        try {
-            localStorage.setItem(THEME_STORAGE_KEY, next);
-        } catch (e) {
-            // Storage unavailable; theme just won't persist
-        }
+        const nextTheme = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        applyTheme(nextTheme);
+        remember(THEME_STORAGE_KEY, nextTheme);
     });
 
     // Language switch (English / Arabic)
     const languageToggle = document.getElementById("language-toggle");
 
     function applyLanguage(language) {
-        document.documentElement.lang = language;
-        document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
+        root.lang = language;
+        root.dir = language === "ar" ? "rtl" : "ltr";
         document.querySelectorAll("[data-i18n]").forEach((element) => {
             element.textContent = translate(element.dataset.i18n);
         });
@@ -169,19 +173,14 @@ document.addEventListener("DOMContentLoaded", () => {
         languageToggle.lang = language === "ar" ? "en" : "ar";
         document.querySelector('[data-i18n="tableChip"]').dataset.prompt = translate("tablePrompt");
         document.querySelector('[data-i18n="boxChip"]').dataset.prompt = translate("boxPrompt");
-        applyTheme(document.documentElement.getAttribute("data-theme"));
+        applyTheme(root.getAttribute("data-theme") === "light" ? "light" : "dark");
+        updatePartCount();
     }
-
-    applyLanguage(currentLanguage());
 
     languageToggle.addEventListener("click", () => {
         const nextLanguage = currentLanguage() === "ar" ? "en" : "ar";
         applyLanguage(nextLanguage);
-        try {
-            localStorage.setItem(LANGUAGE_STORAGE_KEY, nextLanguage);
-        } catch (e) {
-            // Storage unavailable; language just won't persist
-        }
+        remember(LANGUAGE_STORAGE_KEY, nextLanguage);
     });
 
     // Colour-blind safe palette
@@ -189,800 +188,487 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function applyPalette(isColourBlindSafe) {
         if (isColourBlindSafe) {
-            document.documentElement.setAttribute("data-palette", "colour-blind");
+            root.setAttribute("data-palette", "colour-blind");
         } else {
-            document.documentElement.removeAttribute("data-palette");
+            root.removeAttribute("data-palette");
         }
         paletteToggle.setAttribute("aria-pressed", String(isColourBlindSafe));
     }
 
-    applyPalette(document.documentElement.getAttribute("data-palette") === "colour-blind");
+    applyPalette(root.getAttribute("data-palette") === "colour-blind");
 
     paletteToggle.addEventListener("click", () => {
         const isColourBlindSafe = paletteToggle.getAttribute("aria-pressed") !== "true";
         applyPalette(isColourBlindSafe);
-        try {
-            localStorage.setItem(
-                PALETTE_STORAGE_KEY,
-                isColourBlindSafe ? "colour-blind" : "default",
-            );
-        } catch (e) {
-            // Storage unavailable; palette just won't persist
-        }
+        remember(PALETTE_STORAGE_KEY, isColourBlindSafe ? "colour-blind" : "default");
     });
 
     // Chat elements
     const chatForm = document.getElementById("chat-form");
     const promptInput = document.getElementById("prompt-input");
-    const sendBtn = document.getElementById("send-btn");
+    const sendButton = document.getElementById("send-btn");
+    const sendLabel = sendButton.querySelector("[data-i18n]");
     const chatMessages = document.getElementById("chat-messages");
     const freeGeometryToggle = document.getElementById("free-geometry-toggle");
 
-    // Output panel tabs and views
-    const tab3d = document.getElementById("tab-3d");
-    const tabTable = document.getElementById("tab-table");
-    const tabRaw = document.getElementById("tab-raw");
-    const threeView = document.getElementById("three-view");
-    const tableView = document.getElementById("json-table-view");
-    const rawView = document.getElementById("json-raw-view");
-
-    // Output content elements
+    // Output elements
+    const tabButtons = {
+        "3d": document.getElementById("tab-3d"),
+        table: document.getElementById("tab-table"),
+        raw: document.getElementById("tab-raw"),
+    };
+    const views = {
+        "3d": document.getElementById("three-view"),
+        table: document.getElementById("json-table-view"),
+        raw: document.getElementById("json-raw-view"),
+    };
     const tablePlaceholder = document.getElementById("table-placeholder");
     const tableResults = document.getElementById("table-results");
     const jsonTableBody = document.getElementById("json-table-body");
     const jsonRawCode = document.getElementById("json-raw-code");
-    const copyJsonBtn = document.getElementById("copy-json-btn");
+    const copyJsonButton = document.getElementById("copy-json-btn");
     const jsonStatusIndicator = document.getElementById("json-status-indicator");
-    const downloadStlBtn = document.getElementById("download-stl-btn");
-    const downloadStepBtn = document.getElementById("download-step-btn");
-
-    // 3D View elements
+    const downloadButtons = [
+        document.getElementById("download-stl-btn"),
+        document.getElementById("download-step-btn"),
+    ];
     const threePlaceholder = document.getElementById("three-placeholder");
     const threeContainer = document.getElementById("three-container");
-    const threeCanvasWrapper = document.getElementById("three-canvas");
     const threePartCount = document.getElementById("three-part-count");
-    const resetCamBtn = document.getElementById("reset-cam-btn");
-    const toggleWireframeBtn = document.getElementById("toggle-wireframe-btn");
+    const toggleEdgesButton = document.getElementById("toggle-wireframe-btn");
 
+    // The design so far, sent back so the AI can refine it
     let currentJsonResponse = null;
     let currentModel = [];
+    let currentCode = null;
+    let partCount = 0;
     const conversationHistory = [];
 
-    // Tab switching
+    applyLanguage(currentLanguage());
+
     function switchTab(activeTab) {
-        const is3D = activeTab === "3d";
-        const isTable = activeTab === "table";
-        const isRaw = activeTab === "raw";
-
-        if (tab3d) tab3d.classList.toggle("active", is3D);
-        if (tabTable) tabTable.classList.toggle("active", isTable);
-        if (tabRaw) tabRaw.classList.toggle("active", isRaw);
-
-        if (threeView) {
-            threeView.classList.toggle("active", is3D);
-            threeView.classList.toggle("hidden", !is3D);
-        }
-        if (tableView) {
-            tableView.classList.toggle("active", isTable);
-            tableView.classList.toggle("hidden", !isTable);
-        }
-        if (rawView) {
-            rawView.classList.toggle("active", isRaw);
-            rawView.classList.toggle("hidden", !isRaw);
-        }
-
-        if (is3D) {
-            requestAnimationFrame(() => {
-                handleThreeResize();
-                if (renderer && scene && camera) {
-                    renderer.render(scene, camera);
-                }
-            });
+        Object.keys(views).forEach((tab) => {
+            tabButtons[tab].classList.toggle("active", tab === activeTab);
+            views[tab].classList.toggle("active", tab === activeTab);
+        });
+        if (activeTab === "3d") {
+            requestAnimationFrame(viewer.resize);
         }
     }
 
-    if (tab3d) tab3d.addEventListener("click", () => switchTab("3d"));
-    tabTable.addEventListener("click", () => switchTab("table"));
-    tabRaw.addEventListener("click", () => switchTab("raw"));
+    Object.keys(tabButtons).forEach((tab) => {
+        tabButtons[tab].addEventListener("click", () => switchTab(tab));
+    });
 
-    // Copy JSON to clipboard
-    copyJsonBtn.addEventListener("click", () => {
+    copyJsonButton.addEventListener("click", () => {
         if (!currentJsonResponse) return;
         const jsonText = JSON.stringify(currentJsonResponse, null, 2);
         navigator.clipboard.writeText(jsonText).then(() => {
-            copyJsonBtn.textContent = translate("copied");
+            copyJsonButton.textContent = translate("copied");
             setTimeout(() => {
-                copyJsonBtn.textContent = translate("copyJson");
+                copyJsonButton.textContent = translate("copyJson");
             }, COPY_FEEDBACK_DURATION_MS);
         });
     });
 
-    // Quick prompt chips
     document.querySelectorAll(".chip").forEach((chip) => {
         chip.addEventListener("click", () => {
-            const prompt = chip.getAttribute("data-prompt");
-            if (prompt) {
-                promptInput.value = prompt;
-                promptInput.focus();
-            }
+            promptInput.value = chip.dataset.prompt;
+            promptInput.focus();
         });
     });
 
-    // Submit prompt on Enter (Shift+Enter for newline)
-    promptInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            chatForm.dispatchEvent(new Event("submit"));
+    // Enter sends, Shift+Enter makes a new line
+    promptInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            chatForm.requestSubmit();
         }
     });
 
-    // Form submit handler
-    chatForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
+    document.getElementById("reset-cam-btn").addEventListener("click", viewer.resetCamera);
+
+    toggleEdgesButton.addEventListener("click", () => {
+        const showEdges = viewer.toggleEdges();
+        toggleEdgesButton.dataset.i18n = showEdges ? "hideEdges" : "showEdges";
+        toggleEdgesButton.textContent = translate(toggleEdgesButton.dataset.i18n);
+    });
+
+    chatForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
         const promptText = promptInput.value.trim();
         if (!promptText) {
-            appendMessage("assistant", translate("emptyPrompt"), "error-message");
+            appendMessage("assistant", translate("emptyPrompt"), true);
             promptInput.focus();
             return;
         }
 
-        const previousConversation = conversationHistory.slice();
-        conversationHistory.push({ role: "user", content: promptText });
         appendMessage("user", promptText);
         promptInput.value = "";
         setLoading(true);
 
         try {
-            const isFreeGeometryEnabled = Boolean(freeGeometryToggle && freeGeometryToggle.checked);
             const response = await fetch("/api/prompt", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     prompt: promptText,
-                    conversation: previousConversation,
+                    conversation: conversationHistory,
                     current_model: currentModel,
-                    free_geometry: isFreeGeometryEnabled,
+                    current_code: currentCode,
+                    free_geometry: freeGeometryToggle.checked,
                     language: currentLanguage(),
                 }),
             });
-
             if (!response.ok) {
                 throw new Error(`Server returned status ${response.status}`);
             }
-
             const data = await response.json();
             currentJsonResponse = data;
+            renderJson(data);
 
-            const isError = data.status === "error";
-            const replyText = isError
-                ? translate("serverError")
-                : data.reply || data.message || "Prompt received.";
-            appendMessage("assistant", replyText, isError ? "error-message" : "");
-            conversationHistory.push({ role: "assistant", content: replyText });
-            if (data.status === "ok" && Array.isArray(data.result)) {
+            if (data.status === "ok") {
+                appendMessage("assistant", data.reply);
+                // Only completed exchanges become context for the next prompt
+                conversationHistory.push({ role: "user", content: promptText });
+                conversationHistory.push({ role: "assistant", content: data.reply });
                 currentModel = data.result;
+                currentCode = data.build123d_code;
+                await renderModel(data.layout);
+            } else {
+                appendMessage("assistant", `${translate("serverError")}\n${data.reply}`, true);
             }
-
-            renderJsonTable(data);
-            render3DModel(data);
         } catch (error) {
             console.error("Error submitting prompt:", error);
-            appendMessage("assistant", translate("serverError"), "error-message");
+            appendMessage("assistant", translate("serverError"), true);
         } finally {
             setLoading(false);
         }
     });
 
     function setLoading(isLoading) {
-        sendBtn.disabled = isLoading;
+        sendButton.disabled = isLoading;
         promptInput.disabled = isLoading;
-        if (isLoading) {
-            sendBtn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${translate("loading")}</span>`;
-        } else {
-            sendBtn.innerHTML = `
-                <span data-i18n="send">${translate("send")}</span>
-                <svg class="send-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                    <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-                </svg>
-            `;
+        sendButton.classList.toggle("loading", isLoading);
+        sendLabel.dataset.i18n = isLoading ? "loading" : "send";
+        sendLabel.textContent = translate(sendLabel.dataset.i18n);
+        if (!isLoading) {
             promptInput.focus();
         }
     }
 
-    function appendMessage(sender, text, extraClass = "") {
-        const msgDiv = document.createElement("div");
-        msgDiv.className = `message ${sender}-message ${extraClass}`;
-        msgDiv.dir = "auto";
+    function appendMessage(sender, text, isError = false) {
+        const message = document.createElement("div");
+        message.className = `message ${sender}-message`;
+        message.classList.toggle("error-message", isError);
+        message.dir = "auto";
 
-        const senderDiv = document.createElement("div");
-        senderDiv.className = "message-sender";
-        senderDiv.textContent = translate(sender === "user" ? "userName" : "assistantName");
-        msgDiv.appendChild(senderDiv);
+        const senderName = document.createElement("div");
+        senderName.className = "message-sender";
+        senderName.textContent = translate(sender === "user" ? "userName" : "assistantName");
 
-        const contentDiv = document.createElement("div");
-        contentDiv.className = "message-content";
-        contentDiv.textContent = text;
-        msgDiv.appendChild(contentDiv);
+        // Each line gets its own direction, e.g. an English error in the Arabic interface
+        const content = document.createElement("div");
+        content.className = "message-content";
+        text.split("\n").forEach((line) => {
+            const lineElement = createElement("div", "", line);
+            lineElement.dir = "auto";
+            content.append(lineElement);
+        });
 
-        chatMessages.appendChild(msgDiv);
+        message.append(senderName, content);
+        chatMessages.appendChild(message);
         chatMessages.scrollTop = chatMessages.scrollHeight;
     }
 
-    function getValueType(value) {
+    function valueType(value) {
         if (value === null) return "null";
         if (Array.isArray(value)) return "array";
         return typeof value;
     }
 
-    function formatItemCount(count) {
-        if (currentLanguage() === "ar") {
-            return `عدد العناصر: ${count.toLocaleString("ar-SA")}`;
-        }
-        return `${count} items`;
+    function createElement(tagName, className, text) {
+        const element = document.createElement(tagName);
+        element.className = className;
+        element.textContent = text;
+        return element;
     }
 
-    function formatValueDisplay(key, val, type) {
-        if (val === null) {
-            return `<span class="type-tag">null</span>`;
+    function createValueCell(key, value, type) {
+        const cell = document.createElement("td");
+        if (value === null) {
+            cell.append(createElement("span", "type-tag", "null"));
+        } else if (type === "object" || type === "array") {
+            if (type === "array") {
+                const itemCount = translate("itemCount").replace(
+                    "{count}",
+                    formatNumber(value.length),
+                );
+                cell.append(createElement("span", "table-badge", itemCount), " ");
+            }
+            const codeBlock = createElement(
+                "pre",
+                "table-code-block",
+                JSON.stringify(value, null, 2),
+            );
+            codeBlock.dir = "ltr";
+            cell.append(codeBlock);
+        } else if (key === "status") {
+            const isSuccess = value === "ok";
+            const badgeText = `${isSuccess ? "✓" : "⚠"} ${value}`;
+            const badgeClass = `table-badge ${isSuccess ? "success" : "warning"}`;
+            cell.append(createElement("span", badgeClass, badgeText));
+        } else {
+            const code = createElement("code", "", String(value));
+            code.dir = "auto";
+            cell.append(code);
         }
-        if (type === "object") {
-            const formatted = escapeHtml(JSON.stringify(val, null, 2));
-            return `<pre class="table-code-block" dir="ltr">${formatted}</pre>`;
-        }
-        if (type === "array") {
-            const formatted = escapeHtml(JSON.stringify(val, null, 2));
-            return `<span class="table-badge">${formatItemCount(val.length)}</span> <pre class="table-code-block with-margin" dir="ltr">${formatted}</pre>`;
-        }
-        if (key === "status") {
-            const isSuccess = val === "ok" || val === "success";
-            const badgeClass = isSuccess ? "success" : "warning";
-            const icon = isSuccess ? "✓" : "⚠";
-            return `<span class="table-badge ${badgeClass}">${icon} ${escapeHtml(String(val))}</span>`;
-        }
-        return `<code dir="auto">${escapeHtml(String(val))}</code>`;
+        return cell;
     }
 
-    function createTableRow(key, val) {
-        const type = getValueType(val);
-        const displayVal = formatValueDisplay(key, val, type);
-
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-            <td><strong>${escapeHtml(key)}</strong></td>
-            <td><span class="type-tag">${type}</span></td>
-            <td>${displayVal}</td>
-        `;
-        return tr;
-    }
-
-    function updateDownloadButtons(data) {
-        const hasTemplateModel = Array.isArray(data.result) && data.result.length > 0;
-        const hasLayout = Boolean(data.layout && data.layout.solid_count > 0);
-        const canDownload = hasTemplateModel || hasLayout;
-        if (downloadStlBtn) {
-            downloadStlBtn.classList.toggle("hidden", !canDownload);
-        }
-        if (downloadStepBtn) {
-            downloadStepBtn.classList.toggle("hidden", !canDownload);
-        }
-    }
-
-    function renderJsonTable(data) {
+    function renderJson(data) {
         tablePlaceholder.classList.add("hidden");
         tableResults.classList.remove("hidden");
-
-        jsonTableBody.innerHTML = "";
-
-        Object.keys(data).forEach((key) => {
-            const row = createTableRow(key, data[key]);
+        jsonTableBody.replaceChildren();
+        Object.entries(data).forEach(([key, value]) => {
+            const type = valueType(value);
+            const row = document.createElement("tr");
+            const keyCell = document.createElement("td");
+            keyCell.append(createElement("strong", "", key));
+            const typeCell = document.createElement("td");
+            typeCell.append(createElement("span", "type-tag", type));
+            row.append(keyCell, typeCell, createValueCell(key, value, type));
             jsonTableBody.appendChild(row);
         });
 
         jsonRawCode.textContent = JSON.stringify(data, null, 2);
-        const statusKey = data.status === "error" ? "receivedError" : "received";
-        jsonStatusIndicator.dataset.i18n = statusKey;
-        jsonStatusIndicator.textContent = translate(statusKey);
-        updateDownloadButtons(data);
+        jsonStatusIndicator.dataset.i18n = data.status === "ok" ? "received" : "receivedError";
+        jsonStatusIndicator.textContent = translate(jsonStatusIndicator.dataset.i18n);
     }
 
-    function escapeHtml(str) {
-        if (typeof str !== "string") return String(str);
-        return str
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#039;");
+    function updatePartCount() {
+        threePartCount.textContent = `${translate("partCount")} ${formatNumber(partCount)}`;
     }
 
-    // ==========================================
-    // Three.js CAD 3D View Renderer
-    // ==========================================
-    const CAD_PALETTE = [
-        0x3b82f6, // Blue
-        0x10b981, // Emerald
-        0xf59e0b, // Amber
-        0x8b5cf6, // Violet
-        0xec4899, // Pink
-        0x06b6d4, // Cyan
-        0x6366f1, // Indigo
-    ];
-
-    function initThree() {
-        if (typeof THREE === "undefined" || !threeCanvasWrapper) {
-            return;
-        }
-        if (renderer) {
-            return;
-        }
-
-        cameraTarget = new THREE.Vector3(0, 0, 0);
-        scene = new THREE.Scene();
-        const currentTheme = document.documentElement.getAttribute("data-theme");
-        const backgroundColor = currentTheme === "light" ? 0xf8fafc : 0x0f172a;
-        scene.background = new THREE.Color(backgroundColor);
-
-        const rect = threeCanvasWrapper.getBoundingClientRect();
-        const width = Math.floor(rect.width) || threeCanvasWrapper.clientWidth || 600;
-        const height = Math.floor(rect.height) || threeCanvasWrapper.clientHeight || 480;
-        camera = new THREE.PerspectiveCamera(45, width / height, 1, 100000);
-
-        try {
-            renderer = new THREE.WebGLRenderer({
-                antialias: true,
-                powerPreference: "high-performance",
-            });
-        } catch (webglError) {
-            console.error("WebGL error:", webglError);
-            return;
-        }
-
-        renderer.setPixelRatio(window.devicePixelRatio || 1);
-        renderer.setSize(width, height, true);
-        threeCanvasWrapper.innerHTML = "";
-        threeCanvasWrapper.appendChild(renderer.domElement);
-
-        // Lighting
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
-        scene.add(ambientLight);
-
-        const directionalLight1 = new THREE.DirectionalLight(0xffffff, 0.85);
-        directionalLight1.position.set(2000, 3500, 2500);
-        scene.add(directionalLight1);
-
-        const directionalLight2 = new THREE.DirectionalLight(0x94a3b8, 0.4);
-        directionalLight2.position.set(-2000, -1500, 1500);
-        scene.add(directionalLight2);
-
-        // CAD Group (orient so CAD Z is pointing UP in Three.js)
-        cadGroup = new THREE.Group();
-        cadGroup.rotation.x = -Math.PI / 2;
-        scene.add(cadGroup);
-
-        // Ground Grid
-        createGrid(2000, currentTheme);
-
-        // Setup mouse / touch navigation
-        setupInteraction(renderer.domElement);
-
-        resetCameraView();
-
-        // Animation loop
-        function animate() {
-            requestAnimationFrame(animate);
-            if (renderer && scene && camera) {
-                renderer.render(scene, camera);
-            }
-        }
-        animate();
-
-        window.addEventListener("resize", handleThreeResize);
-    }
-
-    function createGrid(size, theme) {
-        if (!scene) return;
-        if (gridHelper && scene.remove) scene.remove(gridHelper);
-        if (axesHelper && scene.remove) scene.remove(axesHelper);
-
-        const gridColor1 = theme === "light" ? 0x94a3b8 : 0x334155;
-        const gridColor2 = theme === "light" ? 0xe2e8f0 : 0x1e293b;
-        gridHelper = new THREE.GridHelper(size, 20, gridColor1, gridColor2);
-        gridHelper.position.y = 0;
-        if (scene.add) scene.add(gridHelper);
-
-        axesHelper = new THREE.AxesHelper(size / 8);
-        if (scene.add) scene.add(axesHelper);
-    }
-
-    function updateThreeTheme(theme) {
-        if (!scene) return;
-        const backgroundColor = theme === "light" ? 0xf8fafc : 0x0f172a;
-        scene.background = new THREE.Color(backgroundColor);
-        if (gridHelper) {
-            const currentSize =
-                gridHelper.geometry && gridHelper.geometry.parameters
-                    ? gridHelper.geometry.parameters.size
-                    : 2000;
-            createGrid(currentSize, theme);
-        }
-    }
-
-    function handleThreeResize() {
-        if (!renderer || !camera || !threeCanvasWrapper) return;
-        const rect = threeCanvasWrapper.getBoundingClientRect();
-        const width = Math.floor(rect.width) || threeCanvasWrapper.clientWidth;
-        const height = Math.floor(rect.height) || threeCanvasWrapper.clientHeight;
-        if (width <= 0 || height <= 0) return;
-        camera.aspect = width / height;
-        camera.updateProjectionMatrix();
-        renderer.setSize(width, height, true);
-    }
-
-    function updateCameraFromSpherical() {
-        if (!camera || !camera.position || !cameraTarget) return;
-        const x =
-            cameraTarget.x +
-            cameraSpherical.radius *
-                Math.sin(cameraSpherical.phi) *
-                Math.sin(cameraSpherical.theta);
-        const y = cameraTarget.y + cameraSpherical.radius * Math.cos(cameraSpherical.phi);
-        const z =
-            cameraTarget.z +
-            cameraSpherical.radius *
-                Math.sin(cameraSpherical.phi) *
-                Math.cos(cameraSpherical.theta);
-        camera.position.set(x, y, z);
-        camera.lookAt(cameraTarget.x, cameraTarget.y, cameraTarget.z);
-    }
-
-    function resetCameraView() {
-        if (!cameraTarget) return;
-        cameraSpherical.theta = Math.PI / 4;
-        cameraSpherical.phi = Math.PI / 3;
-        updateCameraFromSpherical();
-    }
-
-    if (resetCamBtn) {
-        resetCamBtn.addEventListener("click", resetCameraView);
-    }
-
-    if (toggleWireframeBtn) {
-        toggleWireframeBtn.addEventListener("click", () => {
-            showEdges = !showEdges;
-            edgesList.forEach((edgeMesh) => {
-                edgeMesh.visible = showEdges;
-            });
-            const edgesLabelKey = showEdges ? "hideEdges" : "showEdges";
-            toggleWireframeBtn.dataset.i18n = edgesLabelKey;
-            toggleWireframeBtn.textContent = translate(edgesLabelKey);
-        });
-    }
-
-    function setupInteraction(domElement) {
-        domElement.addEventListener("contextmenu", (e) => e.preventDefault());
-
-        domElement.addEventListener("mousedown", (e) => {
-            isDragging = true;
-            isPanning = e.button === 2 || e.shiftKey;
-            previousPointer = { x: e.clientX, y: e.clientY };
-        });
-
-        window.addEventListener("mouseup", () => {
-            isDragging = false;
-            isPanning = false;
-        });
-
-        domElement.addEventListener("mousemove", (e) => {
-            if (!isDragging) return;
-            const deltaX = e.clientX - previousPointer.x;
-            const deltaY = e.clientY - previousPointer.y;
-            previousPointer = { x: e.clientX, y: e.clientY };
-
-            if (isPanning) {
-                // Pan along camera right and up vectors
-                const panFactor = cameraSpherical.radius * 0.0012;
-                const right = new THREE.Vector3();
-                const up = new THREE.Vector3();
-                camera.matrix.extractBasis(right, up, new THREE.Vector3());
-
-                cameraTarget.addScaledVector(right, -deltaX * panFactor);
-                cameraTarget.addScaledVector(up, deltaY * panFactor);
-            } else {
-                // Orbit rotation
-                cameraSpherical.theta -= deltaX * 0.008;
-                cameraSpherical.phi = Math.max(
-                    0.05,
-                    Math.min(Math.PI - 0.05, cameraSpherical.phi - deltaY * 0.008),
-                );
-            }
-            updateCameraFromSpherical();
-        });
-
-        domElement.addEventListener(
-            "wheel",
-            (e) => {
-                e.preventDefault();
-                const zoomFactor = e.deltaY > 0 ? 1.1 : 0.9;
-                cameraSpherical.radius = Math.max(
-                    20,
-                    Math.min(50000, cameraSpherical.radius * zoomFactor),
-                );
-                updateCameraFromSpherical();
-            },
-            { passive: false },
-        );
-
-        // Touch support
-        let touchStartDist = 0;
-        domElement.addEventListener("touchstart", (e) => {
-            if (e.touches.length === 1) {
-                isDragging = true;
-                isPanning = false;
-                previousPointer = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-            } else if (e.touches.length === 2) {
-                isDragging = false;
-                const dx = e.touches[0].clientX - e.touches[1].clientX;
-                const dy = e.touches[0].clientY - e.touches[1].clientY;
-                touchStartDist = Math.sqrt(dx * dx + dy * dy);
-            }
-        });
-
-        domElement.addEventListener("touchmove", (e) => {
-            if (e.touches.length === 1 && isDragging) {
-                const deltaX = e.touches[0].clientX - previousPointer.x;
-                const deltaY = e.touches[0].clientY - previousPointer.y;
-                previousPointer = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-                cameraSpherical.theta -= deltaX * 0.008;
-                cameraSpherical.phi = Math.max(
-                    0.05,
-                    Math.min(Math.PI - 0.05, cameraSpherical.phi - deltaY * 0.008),
-                );
-                updateCameraFromSpherical();
-            } else if (e.touches.length === 2) {
-                const dx = e.touches[0].clientX - e.touches[1].clientX;
-                const dy = e.touches[0].clientY - e.touches[1].clientY;
-                const dist = Math.sqrt(dx * dx + dy * dy);
-                if (touchStartDist > 0) {
-                    const ratio = touchStartDist / dist;
-                    cameraSpherical.radius = Math.max(
-                        20,
-                        Math.min(50000, cameraSpherical.radius * ratio),
-                    );
-                    updateCameraFromSpherical();
-                    touchStartDist = dist;
-                }
-            }
-        });
-
-        domElement.addEventListener("touchend", () => {
-            isDragging = false;
-        });
-    }
-
-    function parseAsciiStlToBufferGeometry(stlText) {
-        const positions = [];
-        const normals = [];
-        let currentNormal = [0, 0, 1];
-
-        const lines = stlText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i].trim();
-            if (line.startsWith("facet normal ")) {
-                const parts = line.split(/\s+/);
-                if (parts.length >= 5) {
-                    currentNormal = [
-                        parseFloat(parts[2]) || 0,
-                        parseFloat(parts[3]) || 0,
-                        parseFloat(parts[4]) || 0,
-                    ];
-                }
-            } else if (line.startsWith("vertex ")) {
-                const parts = line.split(/\s+/);
-                if (parts.length >= 4) {
-                    positions.push(
-                        parseFloat(parts[1]) || 0,
-                        parseFloat(parts[2]) || 0,
-                        parseFloat(parts[3]) || 0,
-                    );
-                    normals.push(currentNormal[0], currentNormal[1], currentNormal[2]);
-                }
-            }
-        }
-
-        const geom = new THREE.BufferGeometry();
-        geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-        geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-        return geom;
-    }
-
-    function formatPartCount(count) {
-        if (currentLanguage() === "ar") {
-            return `${translate("partCount")} ${count.toLocaleString("ar-SA")}`;
-        }
-        return `${count} part${count === 1 ? "" : "s"}`;
-    }
-
-    function frameAndShowScene(partCountText) {
-        cadGroup.updateMatrixWorld(true);
-        const bbox = new THREE.Box3().setFromObject(cadGroup);
-        const center = bbox.getCenter(new THREE.Vector3());
-        const size = bbox.getSize(new THREE.Vector3());
-
-        cameraTarget.copy(center);
-        const maxDim = Math.max(size.x, size.y, size.z, 100);
-        cameraSpherical.radius = maxDim * 2.5;
-        cameraSpherical.theta = Math.PI / 4;
-        cameraSpherical.phi = Math.PI / 3;
-        updateCameraFromSpherical();
-
-        const theme = document.documentElement.getAttribute("data-theme");
-        const gridSize = Math.max(1000, Math.ceil((maxDim * 3.5) / 100) * 100);
-        createGrid(gridSize, theme);
-
-        if (threePartCount) {
-            threePartCount.textContent = partCountText;
-        }
-
-        switchTab("3d");
-        requestAnimationFrame(() => {
-            handleThreeResize();
-            if (renderer && scene && camera) {
-                renderer.render(scene, camera);
-            }
-        });
-        setTimeout(() => {
-            handleThreeResize();
-            if (renderer && scene && camera) {
-                renderer.render(scene, camera);
-            }
-        }, 100);
-    }
-
-    function clearCadGroup() {
-        while (cadGroup.children.length > 0) {
-            const child = cadGroup.children[0];
-            cadGroup.remove(child);
-            if (child.geometry) child.geometry.dispose();
-            if (child.material) {
-                if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-                else child.material.dispose();
-            }
-        }
-        edgesList = [];
-    }
-
-    async function renderFreeGeometryStl(stlUrl, solidCount) {
-        try {
-            const response = await fetch(stlUrl);
-            if (!response.ok) return;
-            const stlText = await response.text();
-            const geom = parseAsciiStlToBufferGeometry(stlText);
-
-            threePlaceholder.classList.add("hidden");
-            threeContainer.classList.remove("hidden");
-            clearCadGroup();
-
-            const material = new THREE.MeshStandardMaterial({
-                color: 0xf59e0b,
-                metalness: 0.15,
-                roughness: 0.45,
-                side: THREE.DoubleSide,
-            });
-            const mesh = new THREE.Mesh(geom, material);
-
-            const edgeGeometry = new THREE.EdgesGeometry(geom, 24);
-            const edgeMaterial = new THREE.LineBasicMaterial({
-                color: 0x0f172a,
-                linewidth: 1.5,
-            });
-            const edgeLines = new THREE.LineSegments(edgeGeometry, edgeMaterial);
-            edgeLines.visible = showEdges;
-            mesh.add(edgeLines);
-            edgesList.push(edgeLines);
-
-            cadGroup.add(mesh);
-            const count = solidCount || 1;
-            frameAndShowScene(formatPartCount(count));
-        } catch (err) {
-            console.warn("Could not load free geometry STL preview:", err);
-        }
-    }
-
-    function render3DModel(data) {
-        if (!scene && typeof THREE !== "undefined") {
-            initThree();
-        }
-        if (!scene || typeof THREE === "undefined") {
-            console.warn("Three.js not loaded or scene not initialized");
-            return;
-        }
-
-        const instances = Array.isArray(data.result) ? data.result : [];
-        if (instances.length === 0) {
-            if (data.layout && data.layout.free_geometry && data.layout.stl_url) {
-                renderFreeGeometryStl(data.layout.stl_url, data.layout.solid_count);
-                return;
-            }
+    // Shows the server's meshes of the model, or the empty state without a model
+    async function renderModel(layout) {
+        downloadButtons.forEach((button) => button.classList.toggle("hidden", !layout));
+        if (!layout) {
             threePlaceholder.classList.remove("hidden");
             threeContainer.classList.add("hidden");
             return;
         }
-
-        // Show 3D container, hide placeholder
+        const response = await fetch(layout.mesh_url);
+        if (!response.ok) {
+            throw new Error(`Mesh request returned status ${response.status}`);
+        }
+        const parts = await response.json();
         threePlaceholder.classList.add("hidden");
         threeContainer.classList.remove("hidden");
+        switchTab("3d");
+        viewer.showParts(parts);
+        partCount = layout.solid_count;
+        updatePartCount();
+    }
+});
 
-        clearCadGroup();
+// ==========================================
+// Three.js CAD viewer
+// ==========================================
+const PART_COLOURS = [0x3b82f6, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899, 0x06b6d4, 0x6366f1];
+const DEFAULT_GRID_SIZE = 2000;
+const ORBIT_SPEED = 0.008;
+const MINIMUM_ZOOM = 20;
+const MAXIMUM_ZOOM = 50000;
 
-        // Build each instance
-        instances.forEach((instance, index) => {
-            const template = instance.template || "box";
-            const params = instance.parameters || {};
-            const pos = instance.position || { x: 0, y: 0, z: 0 };
-            const rot = instance.rotation || { x: 0, y: 0, z: 0 };
+function createViewer(container) {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 1, 100000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+    container.replaceChildren(renderer.domElement);
 
-            let geom = null;
+    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.85);
+    keyLight.position.set(2000, 3500, 2500);
+    const fillLight = new THREE.DirectionalLight(0x94a3b8, 0.4);
+    fillLight.position.set(-2000, -1500, 1500);
+    scene.add(keyLight, fillLight);
 
-            if (template === "box") {
-                const length = params.length || 100;
-                const width = params.width || 100;
-                const height = params.height || 100;
-                geom = new THREE.BoxGeometry(length, width, height);
-                // In Nomo: origin is centre of bottom face (length along X, width along Y, height along Z)
-                geom.translate(0, 0, height / 2);
-            } else if (template === "cylinder") {
-                const diameter = params.diameter || 100;
-                const height = params.height || 100;
-                const radius = diameter / 2;
-                geom = new THREE.CylinderGeometry(radius, radius, height, 32);
-                // Rotate so cylinder axis is along Z and bottom is at z=0
-                geom.rotateX(Math.PI / 2);
-                geom.translate(0, 0, height / 2);
-            } else if (template === "sphere") {
-                const diameter = params.diameter || 100;
-                const radius = diameter / 2;
-                geom = new THREE.SphereGeometry(radius, 32, 24);
-                // Lowest point at z=0, centre at z=radius
-                geom.translate(0, 0, radius);
-            } else {
-                // Fallback box
-                geom = new THREE.BoxGeometry(100, 100, 100);
-                geom.translate(0, 0, 50);
-            }
+    // CAD Z points up, Three.js Y points up
+    const cadGroup = new THREE.Group();
+    cadGroup.rotation.x = -Math.PI / 2;
+    scene.add(cadGroup);
 
-            const color = CAD_PALETTE[index % CAD_PALETTE.length];
+    let theme = "dark";
+    let gridSize = DEFAULT_GRID_SIZE;
+    let grid = null;
+    let axes = null;
+    let showEdges = true;
+    const edgeLines = [];
+    const target = new THREE.Vector3();
+    const orbit = { radius: 1500, theta: Math.PI / 4, phi: Math.PI / 3 };
+
+    function rebuildGrid() {
+        scene.remove(grid, axes);
+        const lineColour = theme === "light" ? 0x94a3b8 : 0x334155;
+        const fineLineColour = theme === "light" ? 0xe2e8f0 : 0x1e293b;
+        grid = new THREE.GridHelper(gridSize, 20, lineColour, fineLineColour);
+        axes = new THREE.AxesHelper(gridSize / 8);
+        scene.add(grid, axes);
+    }
+
+    function updateCamera() {
+        const offset = new THREE.Vector3().setFromSphericalCoords(
+            orbit.radius,
+            orbit.phi,
+            orbit.theta,
+        );
+        camera.position.copy(target).add(offset);
+        camera.lookAt(target);
+    }
+
+    function resetCamera() {
+        orbit.theta = Math.PI / 4;
+        orbit.phi = Math.PI / 3;
+        updateCamera();
+    }
+
+    function resize() {
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+        if (width <= 0 || height <= 0) return;
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        renderer.setSize(width, height);
+    }
+
+    function zoom(factor) {
+        orbit.radius = Math.min(MAXIMUM_ZOOM, Math.max(MINIMUM_ZOOM, orbit.radius * factor));
+        updateCamera();
+    }
+
+    // Pointer events cover mouse, pen and touch: one pointer orbits (pans with the
+    // right button or Shift), two pointers pinch to zoom
+    const pointers = new Map();
+    let pinchDistance = 0;
+
+    function currentPinchDistance() {
+        const [first, second] = [...pointers.values()];
+        return Math.hypot(first.x - second.x, first.y - second.y);
+    }
+
+    renderer.domElement.style.touchAction = "none";
+    renderer.domElement.addEventListener("contextmenu", (event) => event.preventDefault());
+    renderer.domElement.addEventListener("pointerdown", (event) => {
+        renderer.domElement.setPointerCapture(event.pointerId);
+        pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pointers.size === 2) pinchDistance = currentPinchDistance();
+    });
+    renderer.domElement.addEventListener("pointermove", (event) => {
+        const previous = pointers.get(event.pointerId);
+        if (!previous) return;
+        pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pointers.size === 2) {
+            const distance = currentPinchDistance();
+            zoom(pinchDistance / distance);
+            pinchDistance = distance;
+            return;
+        }
+        const deltaX = event.clientX - previous.x;
+        const deltaY = event.clientY - previous.y;
+        const isPanning = event.buttons === 2 || event.shiftKey;
+        if (isPanning) {
+            const panFactor = orbit.radius * 0.0012;
+            const right = new THREE.Vector3();
+            const up = new THREE.Vector3();
+            camera.matrix.extractBasis(right, up, new THREE.Vector3());
+            target.addScaledVector(right, -deltaX * panFactor);
+            target.addScaledVector(up, deltaY * panFactor);
+        } else {
+            orbit.theta -= deltaX * ORBIT_SPEED;
+            const phi = orbit.phi - deltaY * ORBIT_SPEED;
+            orbit.phi = Math.min(Math.PI - 0.05, Math.max(0.05, phi));
+        }
+        updateCamera();
+    });
+    const releasePointer = (event) => pointers.delete(event.pointerId);
+    renderer.domElement.addEventListener("pointerup", releasePointer);
+    renderer.domElement.addEventListener("pointercancel", releasePointer);
+    renderer.domElement.addEventListener(
+        "wheel",
+        (event) => {
+            event.preventDefault();
+            zoom(event.deltaY > 0 ? 1.1 : 0.9);
+        },
+        { passive: false },
+    );
+
+    function clearParts() {
+        cadGroup.children.slice().forEach((mesh) => {
+            cadGroup.remove(mesh);
+            mesh.geometry.dispose();
+            mesh.material.dispose();
+            mesh.children.forEach((line) => {
+                line.geometry.dispose();
+                line.material.dispose();
+            });
+        });
+        edgeLines.length = 0;
+    }
+
+    // parts: [{id, vertices: [x, y, z, ...], triangles: [i, j, k, ...]}] from the server
+    function showParts(parts) {
+        clearParts();
+        parts.forEach((part, index) => {
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.Float32BufferAttribute(part.vertices, 3));
+            geometry.setIndex(part.triangles);
+            geometry.computeVertexNormals();
             const material = new THREE.MeshStandardMaterial({
-                color: color,
+                color: PART_COLOURS[index % PART_COLOURS.length],
                 metalness: 0.15,
                 roughness: 0.45,
             });
-
-            const mesh = new THREE.Mesh(geom, material);
-
-            // Apply rotation in fixed X, then Y, then Z axis (matches Rz * Ry * Rx)
-            const rx = (rot.x || 0) * (Math.PI / 180);
-            const ry = (rot.y || 0) * (Math.PI / 180);
-            const rz = (rot.z || 0) * (Math.PI / 180);
-            const euler = new THREE.Euler(rx, ry, rz, "ZYX");
-            mesh.setRotationFromEuler(euler);
-
-            // Apply translation
-            mesh.position.set(pos.x || 0, pos.y || 0, pos.z || 0);
-
-            // CAD Edge highlights
-            const edgeGeometry = new THREE.EdgesGeometry(geom, 24);
-            const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x0f172a, linewidth: 1.5 });
-            const edgeLines = new THREE.LineSegments(edgeGeometry, edgeMaterial);
-            edgeLines.visible = showEdges;
-            mesh.add(edgeLines);
-            edgesList.push(edgeLines);
-
+            const mesh = new THREE.Mesh(geometry, material);
+            const edges = new THREE.LineSegments(
+                new THREE.EdgesGeometry(geometry, 24),
+                new THREE.LineBasicMaterial({ color: 0x0f172a }),
+            );
+            edges.visible = showEdges;
+            edgeLines.push(edges);
+            mesh.add(edges);
             cadGroup.add(mesh);
         });
 
-        frameAndShowScene(formatPartCount(instances.length));
+        const bounds = new THREE.Box3().setFromObject(cadGroup);
+        const size = bounds.getSize(new THREE.Vector3());
+        const largestSize = Math.max(size.x, size.y, size.z, 100);
+        bounds.getCenter(target);
+        orbit.radius = largestSize * 2.5;
+        gridSize = Math.max(1000, Math.ceil((largestSize * 3.5) / 100) * 100);
+        rebuildGrid();
+        resetCamera();
+        resize();
     }
 
-    // Initialize Three.js on page load
-    initThree();
-});
+    function setTheme(newTheme) {
+        theme = newTheme;
+        scene.background = new THREE.Color(theme === "light" ? 0xf8fafc : 0x0f172a);
+        rebuildGrid();
+    }
+
+    function toggleEdges() {
+        showEdges = !showEdges;
+        edgeLines.forEach((edges) => {
+            edges.visible = showEdges;
+        });
+        return showEdges;
+    }
+
+    window.addEventListener("resize", resize);
+    resetCamera();
+    renderer.setAnimationLoop(() => renderer.render(scene, camera));
+
+    return { showParts, resetCamera, resize, setTheme, toggleEdges };
+}
